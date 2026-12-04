@@ -1,5 +1,6 @@
-"""Заочная лабораторная 1: биграммная модель на романе «Война и мир»."""
+"""Заочная лабораторная 1: биграммная модель и BPE на романе «Война и мир»."""
 
+import argparse
 import json
 import math
 import random
@@ -18,7 +19,10 @@ CORPUS_URL = (
 )
 WORD_PATTERN = re.compile(r"[а-я]+(?:-[а-я]+)*")
 UNKNOWN_WORD = "<unk>"
+END_OF_WORD = "</w>"
 SEED = 42
+MIN_BPE_FREQUENCY = 5
+BPE_EXAMPLES = ("наполеон", "сказала", "неудовольствие")
 
 
 def load_words():
@@ -117,14 +121,124 @@ def evaluate_bigrams(words, word_counts):
         "generation": generation,
     }
 
+
+def merge_pair(symbols, pair):
+    merged = []
+    index = 0
+    while index < len(symbols):
+        if symbols[index:index + 2] == pair:
+            merged.append("".join(pair))
+            index += 2
+        else:
+            merged.append(symbols[index])
+            index += 1
+    return tuple(merged)
+
+
+def learn_bpe(word_counts, num_merges):
+    word_symbols = {
+        word: (*word, END_OF_WORD)
+        for word, count in word_counts.items()
+        if count >= MIN_BPE_FREQUENCY
+    }
+    pair_counts = Counter()
+    words_by_pair = defaultdict(set)
+    for word, symbols in word_symbols.items():
+        for pair in pairwise(symbols):
+            pair_counts[pair] += word_counts[word]
+            words_by_pair[pair].add(word)
+
+    merges = []
+    for _ in range(num_merges):
+        if not pair_counts:
+            raise ValueError("В корпусе недостаточно пар для требуемого числа слияний BPE")
+        # При равной частоте выбор определяется лексикографическим порядком пары.
+        best = max(pair_counts, key=lambda pair: (pair_counts[pair], pair))
+        merges.append(best)
+
+        # После слияния пересчитываются только затронутые слова и пары.
+        for word in tuple(words_by_pair[best]):
+            before = word_symbols[word]
+            after = merge_pair(before, best)
+            word_symbols[word] = after
+            old_counts = Counter(pairwise(before))
+            new_counts = Counter(pairwise(after))
+            for pair in old_counts.keys() | new_counts.keys():
+                delta = new_counts[pair] - old_counts[pair]
+                pair_counts[pair] += delta * word_counts[word]
+                if old_counts[pair] == 0:
+                    words_by_pair[pair].add(word)
+                elif new_counts[pair] == 0:
+                    words_by_pair[pair].remove(word)
+                if pair_counts[pair] == 0:
+                    del pair_counts[pair]
+                    del words_by_pair[pair]
+    return merges
+
+
+def encode_word(word, ranks):
+    symbols = [*word, END_OF_WORD]
+    while True:
+        best = min(
+            (
+                (ranks[pair], index)
+                for index, pair in enumerate(pairwise(symbols))
+                if pair in ranks
+            ),
+            default=None,
+        )
+        if best is None:
+            return symbols
+        _, index = best
+        symbols[index:index + 2] = [symbols[index] + symbols[index + 1]]
+
+
+def evaluate_bpe(word_counts, num_merges):
+    merges = learn_bpe(word_counts, num_merges)
+    ranks = {}
+    for rank, pair in enumerate(merges):
+        ranks.setdefault(pair, rank)
+
+    words = word_counts.total()
+    chars = sum(len(word) * count for word, count in word_counts.items())
+    tokens = sum(
+        len(encode_word(word, ranks)) * count for word, count in word_counts.items()
+    )
+    vocabulary = {char for word in word_counts for char in word}
+    vocabulary.add(END_OF_WORD)
+    vocabulary.update("".join(pair) for pair in merges)
+
+    return {
+        "num_merges": len(merges),
+        "vocab_size": len(vocabulary),
+        "merges": merges,
+        "stats": {
+            "chars": chars,
+            "words": words,
+            "tokens_bpe": tokens,
+            "tokens_per_word": tokens / words,
+            "compression_vs_chars": chars / tokens,
+        },
+        "examples": {word: encode_word(word, ranks) for word in BPE_EXAMPLES},
+    }
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fast", action="store_true", help="200 слияний BPE для проверки в CI")
+    args = parser.parse_args()
+
     words = load_words()
-    metrics = evaluate_bigrams(words, Counter(words))
+    word_counts = Counter(words)
+    bigram = evaluate_bigrams(words, word_counts)
+    bpe = evaluate_bpe(word_counts, 200 if args.fast else 1500)
+
     artifacts = HERE / "artifacts"
     artifacts.mkdir(exist_ok=True)
-    path = artifacts / "bigram.json"
-    path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Результаты для {len(words):,} слов сохранены в {path}")
+    for name, data in (("bigram", bigram), ("bpe", bpe)):
+        path = artifacts / f"{name}.json"
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Результаты для {len(words):,} слов сохранены в {artifacts}")
 
 
 if __name__ == "__main__":
