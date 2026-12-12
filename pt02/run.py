@@ -198,9 +198,12 @@ def validation_loss(model, inputs, targets):
 
 
 @torch.inference_mode()
-def generate(model, tokenizer, prompt, max_new_tokens, temperature=1.0, top_p=None, *, rng):
+def generate(
+    model, tokenizer, prompt, max_new_tokens, temperature=1.0, top_p=None, *, rng,
+    split_prompt=normalize,
+):
     model.eval()
-    prompt_ids = tokenizer.encode(normalize(prompt))
+    prompt_ids = tokenizer.encode(split_prompt(prompt))
     ids = torch.empty((1, len(prompt_ids) + max_new_tokens), dtype=torch.long, device=rng.device)
     ids[0, :len(prompt_ids)] = torch.tensor(prompt_ids, dtype=torch.long, device=rng.device)
     for index in range(len(prompt_ids), ids.size(1)):
@@ -223,7 +226,10 @@ def generate(model, tokenizer, prompt, max_new_tokens, temperature=1.0, top_p=No
     return tokenizer.decode(all_ids), all_ids[len(prompt_ids):]
 
 
-def train(model, train_tokens, val_tokens, tokenizer, config):
+def train(
+    model, train_tokens, val_tokens, tokenizer, config, *,
+    sample_prompt=PROMPT, split_prompt=normalize,
+):
     device = train_tokens.device
     train_rng = torch.Generator(device=device).manual_seed(SEED + 1)
     eval_rng = torch.Generator(device=device).manual_seed(SEED + 2)
@@ -263,7 +269,10 @@ def train(model, train_tokens, val_tokens, tokenizer, config):
 
         if step in config.sample_steps:
             sample_rng = torch.Generator(device=device).manual_seed(SEED + 3)
-            text, _ = generate(model, tokenizer, PROMPT, 60, SAMPLE_TEMPERATURE, rng=sample_rng)
+            text, _ = generate(
+                model, tokenizer, sample_prompt, 60, SAMPLE_TEMPERATURE, rng=sample_rng,
+                split_prompt=split_prompt,
+            )
             samples.append({"step": step, "text": text})
 
     return curve, samples, (perf_counter() - start_time) / 60

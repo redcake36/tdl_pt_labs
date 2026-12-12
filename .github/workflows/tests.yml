@@ -127,7 +127,11 @@ jobs:
           key: hf-${{ matrix.lab }}-${{ hashFiles('requirements.txt') }}
 
       - name: Запуск работы
-        run: python ${{ matrix.lab }}/run.py --fast
+        run: |
+          python ${{ matrix.lab }}/run.py --fast
+          if [ "${{ matrix.lab }}" = "pt02" ]; then
+            python -m pt02.qwen_bonus --score-only
+          fi
 
       # Кэш сохраняется до тестов: пока тесты красные, модели не качаются заново на каждый пуш
       - name: Сохранить кэш моделей
